@@ -1,0 +1,316 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>V10 Deriv Companion</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;padding:16px;background:#101522;color:#fff;font-family:Arial,sans-serif}
+h1{color:#ff6179;font-size:24px}
+p{color:#bdc7d8;line-height:1.4}
+.card{background:#1b2638;border:1px solid #35445c;border-radius:14px;padding:15px;margin:13px 0}
+button,select{padding:12px;border-radius:8px;font-size:15px}
+button{border:0;background:#f04b65;color:white;font-weight:bold;margin:4px}
+button:disabled{opacity:.5}
+select{background:#101522;color:white;border:1px solid #65728a}
+.status{font-weight:bold;color:#ffc85a}
+.big{font-size:32px;font-weight:bold;color:#ffd16a}
+.grid{display:grid;grid-template-columns:repeat(5,1fr);gap:7px}
+.digit{background:#101522;padding:9px 3px;text-align:center;border-radius:8px}
+.digit b{display:block;font-size:21px}
+.small{font-size:12px;color:#aebbd0}
+.bar{height:5px;background:#344158;margin-top:6px;border-radius:5px;overflow:hidden}
+.fill{height:100%;background:#f04b65}
+.signal{font-size:23px;font-weight:bold}
+.green{color:#69e6a0}
+.yellow{color:#ffd16a}
+.red{color:#ff8190}
+</style>
+</head>
+<body>
+
+<h1>V10 Deriv Companion</h1>
+<p>Volatility 10 · Matches & Differs · Analysis only</p>
+
+<div class="card">
+<div id="status" class="status">Disconnected</div>
+<p>Market: Volatility 10 (R_10)</p>
+<button id="connect">CONNECT</button>
+<button id="disconnect" disabled>DISCONNECT</button>
+<p id="price">Latest price: --</p>
+<p id="last">Latest digit: --</p>
+<p id="ticks">Ticks received: 0</p>
+</div>
+
+<div class="card">
+<h3>Digit frequency ranking</h3>
+<p class="small">Latest 500 ticks</p>
+<div id="ranking" class="grid"></div>
+</div>
+
+<div class="card">
+<h3>Next digit estimate</h3>
+<div class="big" id="forecast">--</div>
+<p id="forecastInfo">Waiting for data...</p>
+<p class="small">Historical frequency leader, not a guaranteed next digit.</p>
+</div>
+
+<div class="card">
+<h3>Matches / Differs analysis</h3>
+<p>Selected target digit:</p>
+<select id="target">
+<option value="0">Digit 0</option>
+<option value="1">Digit 1</option>
+<option value="2">Digit 2</option>
+<option value="3">Digit 3</option>
+<option value="4">Digit 4</option>
+<option value="5">Digit 5</option>
+<option value="6">Digit 6</option>
+<option value="7">Digit 7</option>
+<option value="8">Digit 8</option>
+<option value="9">Digit 9</option>
+</select>
+<p>Matches frequency</p>
+<div class="big" id="matches">--</div>
+<p>Differs frequency</p>
+<div class="big" id="differs">--</div>
+<p id="lean" class="signal yellow">NO CLEAR SIGNAL</p>
+<p id="leanInfo" class="small">Waiting for at least 100 ticks.</p>
+</div>
+
+<div class="card">
+<h3>Prediction backtest</h3>
+<p id="backtest">Collecting data...</p>
+<p id="backtestInfo" class="small">The bot tests each estimate against a later tick, without using that later tick to create the estimate.</p>
+</div>
+
+<div class="card">
+<h3>Important</h3>
+<p class="small">This is a statistical companion, not a guaranteed prediction engine. Random digits can change independently. Historical frequency does not establish a profitable trading edge. No trades are placed by this app.</p>
+</div>
+
+<script>
+const ENDPOINT="wss://api.derivws.com/trading/v1/options/ws/public";
+const SYMBOL="R_10";
+const MAX=500;
+const WINDOW=100;
+
+let ws=null;
+let historyReady=false;
+let digits=[];
+let pipSize=2;
+let lastEpoch=null;
+
+const $=id=>document.getElementById(id);
+
+function setStatus(s){$("status").textContent=s;}
+
+function digitFromPrice(price){
+  return Number(Number(price).toFixed(pipSize)
+    .replace(".","").slice(-1));
+}
+
+function countsOf(list){
+  const counts=Array(10).fill(0);
+  list.forEach(d=>counts[d]++);
+  return counts;
+}
+
+function forecastFrom(list){
+  const counts=countsOf(list);
+  const max=Math.max(...counts);
+  return counts.indexOf(max);
+}
+
+function addTick(tick){
+  const epoch=Number(tick.epoch);
+  if(epoch && epoch===lastEpoch)return;
+  lastEpoch=epoch || null;
+
+  if(tick.pip_size!==undefined)
+    pipSize=Number(tick.pip_size);
+
+  const price=Number(tick.quote);
+  if(!Number.isFinite(price))return;
+
+  const d=digitFromPrice(price);
+  digits.push(d);
+  if(digits.length>MAX)digits.shift();
+
+  $("price").textContent=
+    "Latest price: "+price.toFixed(pipSize);
+  $("last").textContent="Latest digit: "+d;
+  $("ticks").textContent="Ticks received: "+digits.length;
+
+  render();
+}
+
+function render(){
+  const n=digits.length;
+  if(!n)return;
+
+  const counts=countsOf(digits);
+
+  $("ranking").innerHTML=counts.map((v,d)=>{
+    const pct=v/n*100;
+    return `<div class="digit">
+      <b>${d}</b>${pct.toFixed(1)}%
+      <div class="small">${v}</div>
+      <div class="bar"><div class="fill" style="width:${pct}%"></div></div>
+    </div>`;
+  }).join("");
+
+  if(n<100){
+    $("forecast").textContent="--";
+    $("forecastInfo").textContent="Collecting 100 ticks...";
+    $("lean").textContent="NO CLEAR SIGNAL";
+    $("leanInfo").textContent="Insufficient sample.";
+    return;
+  }
+
+  const recent=digits.slice(-WINDOW);
+  const recentCounts=countsOf(recent);
+  const leader=forecastFrom(recent);
+  const leaderPct=recentCounts[leader]/WINDOW*100;
+
+  $("forecast").textContent=leader;
+  $("forecastInfo").textContent=
+    "Digit "+leader+" appeared "+recentCounts[leader]+
+    " times in the last "+WINDOW+" ticks ("+
+    leaderPct.toFixed(1)+"%).";
+
+  const target=Number($("target").value);
+  const targetCount=recentCounts[target];
+  const matchPct=targetCount/WINDOW*100;
+  const differPct=100-matchPct;
+
+  $("matches").textContent=matchPct.toFixed(1)+"%";
+  $("differs").textContent=differPct.toFixed(1)+"%";
+
+  // Historical frequency comparison against a 10% baseline.
+  // This is a descriptive lean, not a profitability signal.
+  if(matchPct>10){
+    $("lean").textContent="MATCHES LEAN";
+    $("lean").className="signal green";
+    $("leanInfo").textContent=
+      "Target appeared more often than the 10% equal-digit reference in this sample.";
+  }else if(matchPct<10){
+    $("lean").textContent="DIFFERS LEAN";
+    $("lean").className="signal yellow";
+    $("leanInfo").textContent=
+      "Target appeared less often than the 10% equal-digit reference in this sample.";
+  }else{
+    $("lean").textContent="NO CLEAR SIGNAL";
+    $("lean").className="signal yellow";
+    $("leanInfo").textContent="Target frequency equals the 10% reference.";
+  }
+
+  runBacktest();
+}
+
+function runBacktest(){
+  let hits=0,total=0;
+  for(let i=WINDOW;i<digits.length;i++){
+    const past=digits.slice(i-WINDOW,i);
+    const guess=forecastFrom(past);
+    if(guess===digits[i])hits++;
+    total++;
+  }
+
+  if(!total){
+    $("backtest").textContent="Waiting for more ticks.";
+    return;
+  }
+
+  $("backtest").textContent=
+    hits+" correct estimates out of "+total+
+    " ("+(hits/total*100).toFixed(1)+"%).";
+
+  $("backtestInfo").textContent=
+    "Rolling "+WINDOW+"-tick historical frequency method. "+
+    "This is not a live guarantee or a profit rate.";
+}
+
+function connect(){
+  if(ws)ws.close();
+
+  digits=[];
+  lastEpoch=null;
+  historyReady=false;
+  setStatus("Connecting...");
+
+  ws=new WebSocket(ENDPOINT);
+
+  ws.onopen=()=>{
+    setStatus("Connected · Loading history");
+    ws.send(JSON.stringify({
+      ticks_history:SYMBOL,
+      count:MAX,
+      end:"latest",
+      style:"ticks",
+      req_id:1
+    }));
+  };
+
+  ws.onmessage=event=>{
+    let data;
+    try{data=JSON.parse(event.data);}
+    catch(e){setStatus("Invalid server response");return;}
+
+    if(data.error){
+      setStatus("Error: "+data.error.message);
+      return;
+    }
+
+    if(data.msg_type==="history" && data.history){
+      pipSize=Number(data.pip_size ?? pipSize);
+      digits=data.history.prices.map(p=>digitFromPrice(p)).slice(-MAX);
+      historyReady=true;
+      $("ticks").textContent="Ticks loaded: "+digits.length;
+      render();
+
+      ws.send(JSON.stringify({
+        ticks:SYMBOL,
+        subscribe:1,
+        req_id:2
+      }));
+      setStatus("History loaded · Starting live feed");
+    }
+
+    if(data.msg_type==="tick" && data.tick){
+      addTick(data.tick);
+      setStatus("LIVE · Receiving Volatility 10 ticks");
+    }
+  };
+
+  ws.onerror=()=>{
+    setStatus("Connection error · Check internet");
+  };
+
+  ws.onclose=()=>{
+    setStatus("Disconnected");
+    $("connect").disabled=false;
+    $("disconnect").disabled=true;
+  };
+
+  $("connect").disabled=true;
+  $("disconnect").disabled=false;
+}
+
+function disconnect(){
+  if(ws)ws.close();
+  ws=null;
+  historyReady=false;
+  $("connect").disabled=false;
+  $("disconnect").disabled=true;
+  setStatus("Disconnected");
+}
+
+$("connect").addEventListener("click",connect);
+$("disconnect").addEventListener("click",disconnect);
+$("target").addEventListener("change",render);
+</script>
+</body>
+</html>
