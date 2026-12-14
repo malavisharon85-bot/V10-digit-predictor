@@ -1,0 +1,233 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>V10 Digit Predictor</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#101522;color:#fff;font-family:Arial,sans-serif;padding:18px}
+h1{color:#f04b65;font-size:25px}
+p{color:#aeb8ca}
+.card{background:#1b2435;border:1px solid #344158;border-radius:14px;padding:16px;margin:14px 0}
+button{background:#f04b65;color:white;border:0;border-radius:9px;padding:13px 18px;font-weight:bold;margin:5px}
+button:disabled{opacity:.5}
+select{padding:12px;background:#101522;color:white;border:1px solid #536078;border-radius:8px}
+.status{font-weight:bold;color:#ffc85a}
+.digits{display:grid;grid-template-columns:repeat(5,1fr);gap:8px}
+.digit{background:#101522;border-radius:9px;padding:12px 3px;text-align:center}
+.digit strong{display:block;font-size:23px}
+.big{font-size:30px;font-weight:bold;color:#f4c45e}
+.small{font-size:12px;color:#aeb8ca}
+.bar{height:6px;background:#344158;border-radius:5px;margin-top:7px;overflow:hidden}
+.fill{height:100%;background:#f04b65}
+</style>
+</head>
+<body>
+<h1>V10 Digit Predictor</h1>
+<p>Live digit analysis · Volatility 10</p>
+
+<div class="card">
+<div id="status" class="status">Disconnected</div>
+<p>Market: Volatility 10 (R_10)</p>
+<button id="connect">Connect</button>
+<button id="disconnect" disabled>Disconnect</button>
+<p id="price">Latest price: --</p>
+<p id="last">Latest digit: --</p>
+</div>
+
+<div class="card">
+<h3>Digit analysis</h3>
+<div class="digits" id="digits"></div>
+<p id="count">Ticks collected: 0</p>
+</div>
+
+<div class="card">
+<h3>Next digit estimate</h3>
+<p>Most frequent historical digit</p>
+<div class="big" id="prediction">--</div>
+<p id="probability">Waiting for data...</p>
+<p class="small">Based on historical frequency. Not a guaranteed prediction.</p>
+</div>
+
+<div class="card">
+<h3>Matches / Differs analysis</h3>
+<label for="chosen">Choose your target digit:</label>
+<select id="chosen">
+<option>0</option><option>1</option><option>2</option>
+<option>3</option><option>4</option><option>5</option>
+<option>6</option><option>7</option><option>8</option>
+<option>9</option>
+</select>
+<p id="match">Matches: --</p>
+<p id="differs">Differs: --</p>
+</div>
+
+<div class="card">
+<h3>Historical one-tick test</h3>
+<p id="test">Collecting data...</p>
+<p class="small">Tests whether the most frequent digit in the preceding window matched the following tick. Past results do not predict future results.</p>
+</div>
+
+<script>
+const ENDPOINT="wss://api.derivws.com/trading/v1/options/ws/public";
+const SYMBOL="R_10";
+let ws=null;
+let prices=[];
+let digits=[];
+let pipSize=2;
+let connected=false;
+
+const $=id=>document.getElementById(id);
+
+function setStatus(s){$("status").textContent=s;}
+
+function getDigit(price){
+  return Number(Number(price).toFixed(pipSize)
+    .replace(".","").slice(-1));
+}
+
+function addTick(price,pip){
+  if(Number.isFinite(pip)) pipSize=pip;
+  const d=getDigit(price);
+  prices.push(price);
+  digits.push(d);
+  if(digits.length>1500){
+    digits.shift();
+    prices.shift();
+  }
+  $("price").textContent="Latest price: "+Number(price).toFixed(pipSize);
+  $("last").textContent="Latest digit: "+d;
+  render();
+}
+
+function render(){
+  const counts=Array(10).fill(0);
+  digits.forEach(d=>counts[d]++);
+  const total=digits.length;
+  $("count").textContent="Ticks collected: "+total;
+
+  $("digits").innerHTML=counts.map((n,d)=>{
+    const pct=total?n/total*100:0;
+    return `<div class="digit"><strong>${d}</strong>
+    ${n}<div class="small">${pct.toFixed(1)}%</div>
+    <div class="bar"><div class="fill" style="width:${pct}%"></div></div></div>`;
+  }).join("");
+
+  if(total<30){
+    $("prediction").textContent="--";
+    $("probability").textContent="Collecting at least 30 ticks...";
+    return;
+  }
+
+  const leader=counts.indexOf(Math.max(...counts));
+  const pct=counts[leader]/total*100;
+  $("prediction").textContent=leader;
+  $("probability").textContent=
+    "Historical frequency: "+pct.toFixed(1)+"% ("+
+    counts[leader]+" of "+total+" ticks)";
+
+  const target=Number($("chosen").value);
+  const matches=counts[target];
+  $("match").textContent="Matches: "+(matches/total*100).toFixed(1)+"%";
+  $("differs").textContent="Differs: "+
+    ((total-matches)/total*100).toFixed(1)+"%";
+
+  runTest();
+}
+
+function runTest(){
+  const windowSize=50;
+  let correct=0, tested=0;
+
+  for(let i=windowSize;i<digits.length;i++){
+    const counts=Array(10).fill(0);
+    for(let j=i-windowSize;j<i;j++) counts[digits[j]]++;
+    const guess=counts.indexOf(Math.max(...counts));
+    if(guess===digits[i]) correct++;
+    tested++;
+  }
+
+  $("test").textContent=tested
+    ? correct+" correct out of "+tested+
+      " tests ("+(100*correct/tested).toFixed(1)+"%)."
+    : "Collecting more ticks...";
+}
+
+function connect(){
+  if(ws) ws.close();
+  setStatus("Connecting...");
+  ws=new WebSocket(ENDPOINT);
+
+  ws.onopen=()=>{
+    connected=true;
+    $("connect").disabled=true;
+    $("disconnect").disabled=false;
+    setStatus("Connected · Loading data");
+    ws.send(JSON.stringify({
+      ticks_history:SYMBOL,
+      count:500,
+      end:"latest",
+      style:"ticks",
+      req_id:1
+    }));
+  };
+
+  ws.onmessage=(event)=>{
+    const data=JSON.parse(event.data);
+
+    if(data.error){
+      setStatus("Error: "+data.error.message);
+      return;
+    }
+
+    if(data.msg_type==="history" && data.history){
+      pipSize=data.pip_size ?? pipSize;
+      data.history.prices.forEach(p=>{
+        prices.push(p);
+        digits.push(getDigit(p));
+      });
+      render();
+      setStatus("Live · "+SYMBOL);
+
+      ws.send(JSON.stringify({
+        ticks:SYMBOL,
+        subscribe:1,
+        req_id:2
+      }));
+    }
+
+    if(data.msg_type==="tick" && data.tick){
+      addTick(data.tick.quote,data.tick.pip_size);
+      setStatus("Live · Receiving ticks");
+    }
+  };
+
+  ws.onerror=()=>{
+    setStatus("Connection error. Try again.");
+  };
+
+  ws.onclose=()=>{
+    connected=false;
+    $("connect").disabled=false;
+    $("disconnect").disabled=true;
+    setStatus("Disconnected");
+  };
+}
+
+function disconnect(){
+  if(ws) ws.close();
+  ws=null;
+  connected=false;
+  $("connect").disabled=false;
+  $("disconnect").disabled=true;
+  setStatus("Disconnected");
+}
+
+$("connect").addEventListener("click",connect);
+$("disconnect").addEventListener("click",disconnect);
+$("chosen").addEventListener("change",render);
+</script>
+</body>
+</html>
